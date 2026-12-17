@@ -11,6 +11,7 @@ import { normalizeOrgType } from "@/lib/org-types";
 import {
   ADVISORY_COUNCIL_POSITION_CODES,
   hasOrgLeaderPosition,
+  isMultiSeatPositionCode,
 } from "@/lib/permissions";
 
 const termInput = z.object({
@@ -506,8 +507,15 @@ export const assignPosition = createServerFn({ method: "POST" })
         "Cargos regionais (MCR/OE) só podem ser atribuídos pela transferência oficial.",
       );
     }
-    const MULTI_SEAT_POSITIONS = [25]; // Conselheiro Consultor: vários titulares por vigência
-    if (!MULTI_SEAT_POSITIONS.includes(data.positionId)) {
+    const { data: posRow, error: posErr } = await context.supabase
+      .from("positions")
+      .select("code")
+      .eq("id", data.positionId)
+      .maybeSingle();
+    if (posErr) throw new Error(posErr.message);
+    if (!posRow) throw new Error("Cargo não encontrado");
+    // Consultor do Capítulo e Membro do Conselho: vários titulares por vigência
+    if (!isMultiSeatPositionCode(posRow.code)) {
       // cargo de titular único: libera a vaga da vigência antes de atribuir
       const { error: delErr } = await context.supabase
         .from("member_positions")

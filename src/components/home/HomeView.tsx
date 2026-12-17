@@ -27,6 +27,14 @@ export type HomeShortcut = {
   icon: ComponentType<{ className?: string }>;
 };
 
+export type HomeNotice = {
+  id: string;
+  label: string;
+  detail?: string;
+  to: string;
+  search?: Record<string, string>;
+};
+
 export type HomeViewProps = {
   greeting: string;
   firstName: string;
@@ -73,7 +81,7 @@ export type HomeViewProps = {
     year: number;
   } | null;
   /** Avisos do sino (o que já existe hoje: ao vivo, votos, solicitações, atrasos). */
-  notices: { id: string; label: string; detail?: string; to: string }[];
+  notices: HomeNotice[];
   /** Brasão/logo do capítulo como marca d'água no topo colorido (mobile). */
   watermarkUrl?: string | null;
   birthdays: {
@@ -715,7 +723,7 @@ function NoticesBell({
           <ul>
             {notices.map((n) => (
               <li key={n.id}>
-                <Link to={n.to} className="flex min-h-14 items-center gap-3 rounded-[14px] px-3 py-2 hover:bg-tv-bg">
+                <Link to={n.to} search={n.search as never} className="flex min-h-14 items-center gap-3 rounded-[14px] px-3 py-2 hover:bg-tv-bg">
                   <span className="min-w-0 flex-1">
                     <span className="block text-[15px] font-semibold">{n.label}</span>
                     {n.detail ? <span className="block text-[13px] text-tv-text-2">{n.detail}</span> : null}

@@ -64,6 +64,19 @@ export const ADVISORY_COUNCIL_POSITION_CODES = [
   "conselheiro_consultor",
 ] as const;
 
+/**
+ * Cargos com vários titulares por vigência (os demais têm titular único).
+ * "membro_conselho" só compõe o quadro do Conselho: não concede permissões.
+ */
+export const MULTI_SEAT_POSITION_CODES = [
+  "conselheiro_consultor",
+  "membro_conselho",
+] as const;
+
+export function isMultiSeatPositionCode(code: string): boolean {
+  return (MULTI_SEAT_POSITION_CODES as readonly string[]).includes(code);
+}
+
 /** Roles de conta equivalentes ao Conselho Consultivo. */
 export const ADVISORY_COUNCIL_ACCOUNT_ROLES = [
   "consultor",
@@ -123,7 +136,7 @@ export type AccessContext = {
   commissionRoles?: CommissionRoleCtx[];
 };
 
-/** PCC / Conselheiro Consultor (cargo ou role de conta). */
+/** PCC / Consultor do Capítulo (cargo ou role de conta). */
 export function isAdvisoryCouncilMember(ctx: AccessContext): boolean {
   if (
     ctx.roleName &&

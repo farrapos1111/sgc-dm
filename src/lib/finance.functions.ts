@@ -2061,7 +2061,7 @@ export const getFinanceSigners = createServerFn({ method: "POST" })
         positionCode: "tesoureiro",
       },
       {
-        role: "Conselheiro Consultor",
+        role: "Consultor do Capítulo",
         name: byCode.conselheiro_consultor?.memberName ?? "",
         demolayId: byCode.conselheiro_consultor?.demolayId ?? null,
         signatureDataUrl:

@@ -39,6 +39,10 @@ import {
 } from "@/components/ui/select";
 
 import { todayYmd } from "@/lib/timezone";
+import {
+  MemberPaymentReportPanel,
+  buildPayableItems,
+} from "@/components/public/MemberPaymentReportPanel";
 
 
 export function LobbyMemberPortalPage() {
@@ -218,6 +222,7 @@ export function LobbyMemberPortalPage() {
           <MemberChargesTab
             token={token}
             demolayId={unlockedId}
+            birthDate={unlockedBirth}
             year={year}
             onYearChange={setYear}
             accent={accent}
@@ -260,8 +265,9 @@ const DUE_STATUS_LABEL: Record<string, string> = {
 };
 
 function MemberChargesTab({
-  token: _token,
-  demolayId: _demolayId,
+  token,
+  demolayId,
+  birthDate,
   year,
   onYearChange,
   accent: _accent,
@@ -272,6 +278,7 @@ function MemberChargesTab({
 }: {
   token: string;
   demolayId: string;
+  birthDate: string;
   year: number;
   onYearChange: (y: number) => void;
   accent: string;
@@ -358,6 +365,20 @@ function MemberChargesTab({
     };
   }, [charges, data?.dues]);
 
+  const payableItems = useMemo(
+    () =>
+      buildPayableItems({
+        dues: data?.dues ?? [],
+        charges,
+        includeDues: showMensalidades,
+        isFuture: (y, m) => {
+          const { year: ay, month: am } = currentYearMonthInAppTz();
+          return y > ay || (y === ay && m > am);
+        },
+      }),
+    [data?.dues, charges, showMensalidades],
+  );
+
   if (error) {
     return (
       <Card className="p-6 text-center text-sm text-muted-foreground">
@@ -440,6 +461,15 @@ function MemberChargesTab({
               </div>
             </Card>
           </div>
+
+          {data ? (
+            <MemberPaymentReportPanel
+              token={token}
+              demolayId={demolayId}
+              birthDate={birthDate}
+              items={payableItems}
+            />
+          ) : null}
 
           {showMensalidades ? (
             <Card className="p-5">

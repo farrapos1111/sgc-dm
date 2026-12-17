@@ -28,7 +28,7 @@ export function isOfficeSignatureRequiredCode(code: string): boolean {
 export const OFFICE_SIGNATURE_LABELS: Record<string, string> = {
   mestre_conselheiro: "Mestre Conselheiro",
   presidente_conselho_consultivo: "Presidente do Conselho Consultivo",
-  conselheiro_consultor: "Conselheiro Consultor",
+  conselheiro_consultor: "Consultor do Capítulo",
   tesoureiro: "Tesoureiro",
   escrivao: "Escrivão",
 };

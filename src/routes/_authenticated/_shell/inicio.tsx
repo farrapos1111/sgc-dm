@@ -38,10 +38,12 @@ import { MONTH_LONG, isDueOverdue, isFutureMonth } from "@/lib/dues-rules";
 import { countPendingMemberRequests } from "@/lib/member-change-requests.functions";
 import { STATUS_LABELS } from "@/lib/investigation-labels";
 import { useChapterLogo } from "@/lib/chapter-logo";
-import { HomeView, type HomeShortcut } from "@/components/home/HomeView";
+import { HomeView, type HomeNotice, type HomeShortcut } from "@/components/home/HomeView";
 import { initialsOf } from "@/components/shell/ShellNav";
 import { ChapterSwitcher } from "@/components/home/ChapterSwitcher";
 import { useOrgScope } from "@/context/OrgScopeContext";
+import { listPendingPaymentReports } from "@/lib/payment-reports.functions";
+import { PaymentReportDialog, paymentReportNotice } from "@/components/home/PaymentReportDialog";
 
 /** Idade que o membro completa no aniversário deste ano civil. */
 function turningAgeThisYear(birthDate: string | null | undefined, year: number): number | null {
@@ -73,6 +75,8 @@ export const Route = createFileRoute("/_authenticated/_shell/inicio")({
       { name: "description", content: "Dashboard do capítulo ativo." },
     ],
   }),
+  validateSearch: (search: Record<string, unknown>): { pagamento?: string } =>
+    typeof search.pagamento === "string" ? { pagamento: search.pagamento } : {},
   component: Inicio,
 });
 
@@ -209,7 +213,12 @@ function InicioContent({ active }: { active: Membership }) {
     queryKey: ["dues-year", chapterId, duesYear] as const,
     queryFn: () =>
       listYearDues({ data: { chapterId, year: duesYear, ensure: false } }) as Promise<{
-        dues: { competence_year: number; competence_month: number; status: string; member_id: string }[];
+        dues: {
+          competence_year: number;
+          competence_month: number;
+          status: string;
+          member_id: string;
+        }[];
         defaultAmount: number;
       }>,
     enabled: canDues,
@@ -228,7 +237,12 @@ function InicioContent({ active }: { active: Membership }) {
         if (isDueOverdue(d.competence_year, d.competence_month, d.status)) overdue += amount;
       }
     }
-    return { paid, open, overdue, pct: paid + open > 0 ? Math.round((paid / (paid + open)) * 100) : null };
+    return {
+      paid,
+      open,
+      overdue,
+      pct: paid + open > 0 ? Math.round((paid / (paid + open)) * 100) : null,
+    };
   })();
   const canRequests = canSee("/membros") && (can("secretaria") || can("conselho") || can("admin"));
   const { data: pendingReq } = useQuery({
@@ -237,6 +251,16 @@ function InicioContent({ active }: { active: Membership }) {
     enabled: canRequests,
     refetchInterval: 120_000,
   });
+
+  // Pagamentos informados pelos membros no link público. RLS só devolve
+  // linhas para Tesouraria e comissão de Finanças; ficam até alguém conferir.
+  const { data: paymentReports = [] } = useQuery({
+    queryKey: ["payment-reports-pending", chapterId],
+    queryFn: () => listPendingPaymentReports({ data: { chapterId } }),
+    refetchInterval: 120_000,
+  });
+  const { pagamento } = Route.useSearch();
+  const openReport = paymentReports.find((r) => r.id === pagamento) ?? null;
 
   const next = (nextItems ?? [])[0];
   const { data: chaveText } = useQuery({
@@ -319,7 +343,13 @@ function InicioContent({ active }: { active: Membership }) {
     shortcut("/oficios", "Ofício", Mail),
   ].filter((x): x is HomeShortcut => x !== null);
 
-  const notices: { id: string; label: string; detail?: string; to: string }[] = [
+  const notices: HomeNotice[] = [
+    ...paymentReports.map((r) => ({
+      id: `pay-${r.id}`,
+      ...paymentReportNotice(r),
+      to: "/inicio",
+      search: { pagamento: r.id },
+    })),
     ...((ongoing ?? []) as CalItem[]).map((it) => ({
       id: `live-${it.id}`,
       label: `Acontecendo agora: ${it.title}`,
@@ -360,113 +390,124 @@ function InicioContent({ active }: { active: Membership }) {
   const isSindicancia = next?.event_type === "sindicancia";
 
   return (
-    <HomeView
-      greeting={greetingFor(now)}
-      firstName={firstName}
-      roleLine={`${cargo}${active.chapter.city ? ` · ${active.chapter.city}` : ""}`}
-      dateLine={`${weekday.charAt(0).toUpperCase()}${weekday.slice(1)} · ${chapterLabel}${active.chapter.city ? `, ${active.chapter.city}` : ""}`}
-      chapterLabel={chapterLabel}
-      chapterMark={
-        logoUrl ? (
-          <img src={logoUrl} alt="" className="h-full w-full object-contain p-1" />
-        ) : (
-          (active.chapter.name?.[0] ?? "T").toUpperCase()
-        )
-      }
-      switchLabel={hasOtherViews ? "Trocar instituição" : "Menu e opções"}
-      onSwitchChapter={hasOtherViews ? undefined : () => navigate({ to: "/mais" })}
-      wrapSwitcher={hasOtherViews ? (trigger) => <ChapterSwitcher trigger={trigger} /> : undefined}
-      hidden={hidden}
-      onToggleHidden={toggleHidden}
-      ongoing={((ongoing ?? []) as CalItem[]).map((it) => ({
-        id: it.id,
-        title: it.title,
-        when: `${formatDateTimeBR(it.start_at)} · ${it.mandatory ? "Obrigatório" : "Facultativo"}`,
-        typeLabel: TYPE_META[it.event_type as CalendarType]?.label ?? it.event_type,
-        to: canAttendance ? `/ongoing/${it.id}` : null,
-      }))}
-      sindicancias={openSindicancias.map((s) => ({
-        id: s.calendar_event_id,
-        title: s.nominee_name,
-        when: `${s.start_at ? formatDateTimeBR(s.start_at) : "Sem data"}${s.needsMyVote ? " · Seu voto pendente" : ""}`,
-        badge: STATUS_LABELS[s.status] ?? s.status,
-        highlight: Boolean(s.needsMyVote),
-      }))}
-      next={
-        next
-          ? {
-              title: next.title,
-              typeLabel: nextMeta?.label ?? next.event_type,
-              when: whenLabel(next.start_at),
-              inDays: inDaysLabel(new Date(next.start_at), now),
-              location: next.location ?? null,
-              copyLabel: isSindicancia ? "Copiar chave de sindicância" : "Copiar chave do dia",
-              canCopy: Boolean(chaveText),
-              onCopy: copyChave,
-              chamadaTo: canSee("/presencas") ? "/presencas" : null,
-            }
-          : null
-      }
-      shortcutsMobile={shortcutsMobile}
-      shortcutsDesktop={shortcutsDesktop}
-      finance={
-        canFinance && finance
-          ? {
-              saldo: formatBRL(finance.bankBalance ?? 0),
-              resultado: formatBRL(finance.monthBalance ?? 0),
-              resultadoNegative: (finance.monthBalance ?? 0) < 0,
-              monthName: MONTH_LONG[finance.month - 1]?.toLowerCase() ?? "este mês",
-              entradas: formatBRL(finance.monthIncome ?? 0),
-              saidas: formatBRL(finance.monthExpense ?? 0),
-            }
-          : null
-      }
-      financeError={
-        canFinance && financeErr
-          ? financeErr instanceof Error
-            ? financeErr.message
-            : "Não foi possível carregar o financeiro."
-          : null
-      }
-      dues={
-        canDues && finance
-          ? {
-              aberto: formatBRL(duesTotals?.open ?? finance.pendingAmount ?? 0),
-              atrasado: duesTotals && duesTotals.overdue > 0 ? formatBRL(duesTotals.overdue) : null,
-              pendentes: finance.pendingMembers ?? 0,
-              pendingMembersLabel: `${finance.pendingMembers} ${finance.pendingMembers === 1 ? "pendente" : "pendentes"}`,
-              pctRecebido: duesTotals?.pct ?? null,
-              year: duesYear,
-            }
-          : null
-      }
-      notices={notices}
-      watermarkUrl={logoUrl}
-      birthdays={birthdays}
-      birthdayMonth={(MONTH_LONG[birthdayMonth1 - 1] ?? "").toLowerCase()}
-      nextEvent={
-        upcomingEvent
-          ? {
-              name: upcomingEvent.name,
-              when: formatDateBR(upcomingEvent.starts_at),
-              info: `${upcomingEvent.tickets_sold} ${upcomingEvent.tickets_sold === 1 ? "convidado" : "convidados"}`,
-            }
-          : null
-      }
-      canCreateEvent={canSee("/eventos")}
-      minutes={
-        canMinutes
-          ? ((minutes ?? []) as MinuteRow[])
-              .filter((m) => m.status !== "aprovada")
-              .slice(0, 3)
-              .map((m) => ({
-                id: m.id,
-                title: m.calendar_event?.title ?? "Ata",
-                date: `${m.calendar_event?.start_at ? formatDateBR(m.calendar_event.start_at) : formatDateBR(m.opened_at)} · ${m.approvals?.length ?? 0} de 3 assinaturas`,
-                status: MINUTE_STATUS_LABELS[m.status] ?? m.status,
-              }))
-          : null
-      }
-    />
+    <>
+      <HomeView
+        greeting={greetingFor(now)}
+        firstName={firstName}
+        roleLine={`${cargo}${active.chapter.city ? ` · ${active.chapter.city}` : ""}`}
+        dateLine={`${weekday.charAt(0).toUpperCase()}${weekday.slice(1)} · ${chapterLabel}${active.chapter.city ? `, ${active.chapter.city}` : ""}`}
+        chapterLabel={chapterLabel}
+        chapterMark={
+          logoUrl ? (
+            <img src={logoUrl} alt="" className="h-full w-full object-contain p-1" />
+          ) : (
+            (active.chapter.name?.[0] ?? "T").toUpperCase()
+          )
+        }
+        switchLabel={hasOtherViews ? "Trocar instituição" : "Menu e opções"}
+        onSwitchChapter={hasOtherViews ? undefined : () => navigate({ to: "/mais" })}
+        wrapSwitcher={
+          hasOtherViews ? (trigger) => <ChapterSwitcher trigger={trigger} /> : undefined
+        }
+        hidden={hidden}
+        onToggleHidden={toggleHidden}
+        ongoing={((ongoing ?? []) as CalItem[]).map((it) => ({
+          id: it.id,
+          title: it.title,
+          when: `${formatDateTimeBR(it.start_at)} · ${it.mandatory ? "Obrigatório" : "Facultativo"}`,
+          typeLabel: TYPE_META[it.event_type as CalendarType]?.label ?? it.event_type,
+          to: canAttendance ? `/ongoing/${it.id}` : null,
+        }))}
+        sindicancias={openSindicancias.map((s) => ({
+          id: s.calendar_event_id,
+          title: s.nominee_name,
+          when: `${s.start_at ? formatDateTimeBR(s.start_at) : "Sem data"}${s.needsMyVote ? " · Seu voto pendente" : ""}`,
+          badge: STATUS_LABELS[s.status] ?? s.status,
+          highlight: Boolean(s.needsMyVote),
+        }))}
+        next={
+          next
+            ? {
+                title: next.title,
+                typeLabel: nextMeta?.label ?? next.event_type,
+                when: whenLabel(next.start_at),
+                inDays: inDaysLabel(new Date(next.start_at), now),
+                location: next.location ?? null,
+                copyLabel: isSindicancia ? "Copiar chave de sindicância" : "Copiar chave do dia",
+                canCopy: Boolean(chaveText),
+                onCopy: copyChave,
+                chamadaTo: canSee("/presencas") ? "/presencas" : null,
+              }
+            : null
+        }
+        shortcutsMobile={shortcutsMobile}
+        shortcutsDesktop={shortcutsDesktop}
+        finance={
+          canFinance && finance
+            ? {
+                saldo: formatBRL(finance.bankBalance ?? 0),
+                resultado: formatBRL(finance.monthBalance ?? 0),
+                resultadoNegative: (finance.monthBalance ?? 0) < 0,
+                monthName: MONTH_LONG[finance.month - 1]?.toLowerCase() ?? "este mês",
+                entradas: formatBRL(finance.monthIncome ?? 0),
+                saidas: formatBRL(finance.monthExpense ?? 0),
+              }
+            : null
+        }
+        financeError={
+          canFinance && financeErr
+            ? financeErr instanceof Error
+              ? financeErr.message
+              : "Não foi possível carregar o financeiro."
+            : null
+        }
+        dues={
+          canDues && finance
+            ? {
+                aberto: formatBRL(duesTotals?.open ?? finance.pendingAmount ?? 0),
+                atrasado:
+                  duesTotals && duesTotals.overdue > 0 ? formatBRL(duesTotals.overdue) : null,
+                pendentes: finance.pendingMembers ?? 0,
+                pendingMembersLabel: `${finance.pendingMembers} ${finance.pendingMembers === 1 ? "pendente" : "pendentes"}`,
+                pctRecebido: duesTotals?.pct ?? null,
+                year: duesYear,
+              }
+            : null
+        }
+        notices={notices}
+        watermarkUrl={logoUrl}
+        birthdays={birthdays}
+        birthdayMonth={(MONTH_LONG[birthdayMonth1 - 1] ?? "").toLowerCase()}
+        nextEvent={
+          upcomingEvent
+            ? {
+                name: upcomingEvent.name,
+                when: formatDateBR(upcomingEvent.starts_at),
+                info: `${upcomingEvent.tickets_sold} ${upcomingEvent.tickets_sold === 1 ? "convidado" : "convidados"}`,
+              }
+            : null
+        }
+        canCreateEvent={canSee("/eventos")}
+        minutes={
+          canMinutes
+            ? ((minutes ?? []) as MinuteRow[])
+                .filter((m) => m.status !== "aprovada")
+                .slice(0, 3)
+                .map((m) => ({
+                  id: m.id,
+                  title: m.calendar_event?.title ?? "Ata",
+                  date: `${m.calendar_event?.start_at ? formatDateBR(m.calendar_event.start_at) : formatDateBR(m.opened_at)} · ${m.approvals?.length ?? 0} de 3 assinaturas`,
+                  status: MINUTE_STATUS_LABELS[m.status] ?? m.status,
+                }))
+            : null
+        }
+      />
+      <PaymentReportDialog
+        report={openReport}
+        chapterId={chapterId}
+        canReview={canFinance}
+        onClose={() => void navigate({ to: "/inicio", search: {}, replace: true })}
+      />
+    </>
   );
 }

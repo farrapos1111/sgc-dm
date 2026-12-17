@@ -48,6 +48,7 @@ import {
   listChapterPositions,
   listCommissionMembers,
   assignPosition,
+  removePosition,
   assignCommissionMember,
   removeCommissionMember,
   createChapterCommission,
@@ -63,8 +64,9 @@ import { SearchableSelect } from "@/components/SearchableSelect";
 import { useChapterAccess } from "@/hooks/useChapterAccess";
 import { is21OrOlder } from "@/lib/format";
 import { COMMISSION_MODULES } from "@/lib/fixed-commissions";
-import { isOrgLeader } from "@/lib/permissions";
-import { ChevronDown, Pencil, Plus, Search, Trash2, UserPlus, Users, X } from "lucide-react";
+import { isOrgLeader, isMultiSeatPositionCode } from "@/lib/permissions";
+import { useConfirmDialog } from "@/components/ConfirmDialog";
+import { ChevronDown, Pencil, Plus, Search, Trash2, UserMinus, UserPlus, Users, X } from "lucide-react";
 import { initialsOf } from "@/components/shell/ShellNav";
 
 export const Route = createFileRoute("/_authenticated/_shell/gestao")({
@@ -138,6 +140,7 @@ function GestaoPage() {
 
 function GestaoContent({ active }: { active: Membership }) {
   const qc = useQueryClient();
+  const { confirm, dialog: confirmDialog } = useConfirmDialog();
   const { can, canScreen, ctx, isAdminTotal } = useChapterAccess();
   const [term, setTerm] = useState(currentTerm());
   const [search, setSearch] = useState("");
@@ -220,6 +223,26 @@ function GestaoContent({ active }: { active: Membership }) {
     },
     onError: (e: any) => toast.error(e?.message ?? "Não foi possível designar"),
   });
+  const delPos = useMutation({
+    mutationFn: (id: string) => removePosition({ data: { id, chapterId } }),
+    onSuccess: () => {
+      toast.success("Membro removido do cargo");
+      invalidateMembers();
+    },
+    onError: (e: any) => toast.error(e?.message ?? "Não foi possível remover"),
+  });
+  async function handleRemovePosition(
+    assignmentId: string,
+    memberName: string,
+    positionLabel: string,
+  ) {
+    const ok = await confirm({
+      title: "Remover do cargo?",
+      description: `${memberName} deixará de ocupar ${positionLabel} nesta vigência.`,
+      confirmLabel: "Remover",
+    });
+    if (ok) delPos.mutate(assignmentId);
+  }
   const assignCom = useMutation({
     mutationFn: (v: { memberId: string; commissionId: number; role: any }) =>
       assignCommissionMember({
@@ -512,6 +535,10 @@ function GestaoContent({ active }: { active: Membership }) {
                             const assigned = positionAssignees(p.id);
                             const allAssigned = byPosition.get(p.id) ?? [];
                             const occupied = allAssigned.length > 0;
+                            const multiSeat = isMultiSeatPositionCode(p.code);
+                            const assignedIds = new Set(
+                              allAssigned.map((a) => a.member_id),
+                            );
                             const needsConselho =
                               section.conselho || p.scope === "consultivo";
                             return (
@@ -536,9 +563,30 @@ function GestaoContent({ active }: { active: Membership }) {
                                       {assigned.map((a) => (
                                         <li
                                           key={a.id}
-                                          className="truncate text-[15px] font-semibold"
+                                          className="flex items-center gap-1"
                                         >
-                                          {a.member?.full_name}
+                                          <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">
+                                            {a.member?.full_name}
+                                          </span>
+                                          {canEdit && (
+                                            <Button
+                                              size="icon"
+                                              variant="ghost"
+                                              className="h-7 w-7 shrink-0 text-tv-text-2 hover:text-destructive"
+                                              aria-label={`Remover ${a.member?.full_name ?? "membro"} de ${p.label}`}
+                                              title="Remover do cargo"
+                                              disabled={delPos.isPending}
+                                              onClick={() =>
+                                                handleRemovePosition(
+                                                  a.id,
+                                                  a.member?.full_name ?? "O membro",
+                                                  p.label,
+                                                )
+                                              }
+                                            >
+                                              <UserMinus className="h-4 w-4" />
+                                            </Button>
+                                          )}
                                         </li>
                                       ))}
                                     </ul>
@@ -552,14 +600,13 @@ function GestaoContent({ active }: { active: Membership }) {
                                     </div>
                                   )}
                                 </div>
-                                {canEdit && !occupied && (
+                                {canEdit && (!occupied || multiSeat) && (
                                   <AssignDialog
                                     title={`Designar ${p.label}`}
-                                    members={
-                                      needsConselho
-                                        ? eligibleForConselho
-                                        : members
-                                    }
+                                    members={(needsConselho
+                                      ? eligibleForConselho
+                                      : members
+                                    ).filter((m) => !assignedIds.has(m.id))}
                                     emptyHint={
                                       needsConselho
                                         ? "Nenhum membro com 21 anos ou mais."
@@ -857,6 +904,8 @@ function GestaoContent({ active }: { active: Membership }) {
           </div>
         </DialogContent>
       </Dialog>
+
+      {confirmDialog}
 
       <AlertDialog
         open={Boolean(deleteTarget)}

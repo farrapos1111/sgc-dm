@@ -33,3 +33,6 @@ scripts/*-demolay-ids.sql
 
 # Config local do Cursor (aponta para o projeto Supabase de cada um)
 .cursor/mcp.json
+
+# graphify (grafo local)
+graphify-out/
