@@ -8,7 +8,7 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { type ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 
 import appCss from "../styles.css?url";
 import { Toaster } from "@/components/ui/sonner";
@@ -36,9 +36,47 @@ function NotFoundComponent() {
   );
 }
 
+/**
+ * Depois de um deploy, abas abertas com a versão antiga pedem chunks que não
+ * existem mais (404). Recarrega a página uma vez para buscar a versão nova.
+ */
+const CHUNK_RELOAD_KEY = "sgcdm:chunk-reload-at";
+
+function isStaleChunkError(error: unknown) {
+  const msg = error instanceof Error ? `${error.name} ${error.message}` : String(error ?? "");
+  return /Failed to fetch dynamically imported module|Importing a module script failed|error loading dynamically imported module|ChunkLoadError|Loading chunk .* failed/i.test(
+    msg,
+  );
+}
+
+function reloadForNewVersion(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) ?? 0);
+    // Evita loop: no máximo um reload automático a cada 30s.
+    if (Date.now() - last < 30_000) return false;
+    sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+  } catch {
+    /* sem sessionStorage: recarrega mesmo assim */
+  }
+  window.location.reload();
+  return true;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("vite:preloadError", (event) => {
+    if (reloadForNewVersion()) event.preventDefault();
+  });
+}
+
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
   console.error(error);
   const router = useRouter();
+  const staleChunk = isStaleChunkError(error);
+
+  useEffect(() => {
+    if (staleChunk) reloadForNewVersion();
+  }, [staleChunk]);
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
@@ -47,11 +85,17 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
           Esta página não carregou
         </h1>
         <p className="mt-2 text-sm text-muted-foreground">
-          Algo deu errado. Tente novamente ou volte ao início.
+          {staleChunk
+            ? "O sistema foi atualizado. Recarregue a página para abrir a versão nova."
+            : "Algo deu errado. Tente novamente ou volte ao início."}
         </p>
         <div className="mt-6 flex flex-wrap justify-center gap-2">
           <button
             onClick={() => {
+              if (staleChunk) {
+                window.location.reload();
+                return;
+              }
               router.invalidate();
               reset();
             }}
