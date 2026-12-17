@@ -518,7 +518,7 @@ function GestaoContent({ active }: { active: Membership }) {
                   return (
                     <Card
                       key={section.id}
-                      className={`p-5 ${section.id === "ritualisticos" || section.id === "all" ? "xl:col-span-2" : ""}`}
+                      className={`min-w-0 p-5 ${section.id === "ritualisticos" || section.id === "all" ? "xl:col-span-2" : ""}`}
                     >
                       <h3 className="mb-3 text-[15px] font-bold">
                         {section.id === "conselho" ? "Conselho consultivo" : section.id === "ritualisticos" ? "Cargos ritualísticos" : section.label}
@@ -529,7 +529,7 @@ function GestaoContent({ active }: { active: Membership }) {
                         </p>
                       ) : (
                         <ul
-                          className={`grid gap-2 ${section.id === "ritualisticos" || section.id === "all" ? "sm:grid-cols-2 2xl:grid-cols-3" : ""}`}
+                          className={`grid min-w-0 grid-cols-1 gap-2 ${section.id === "ritualisticos" || section.id === "all" ? "sm:grid-cols-2 2xl:grid-cols-3" : ""}`}
                         >
                           {scopePositions.map((p) => {
                             const assigned = positionAssignees(p.id);
@@ -544,7 +544,7 @@ function GestaoContent({ active }: { active: Membership }) {
                             return (
                               <li
                                 key={p.id}
-                                className="flex items-center gap-3 rounded-[14px] bg-tv-bg px-3 py-2.5"
+                                className="flex min-w-0 items-center gap-3 rounded-[14px] bg-tv-bg px-3 py-2.5"
                               >
                                 <span
                                   className={`grid h-10 w-10 shrink-0 place-items-center rounded-full text-sm font-bold ${
@@ -559,11 +559,11 @@ function GestaoContent({ active }: { active: Membership }) {
                                 <div className="min-w-0 flex-1">
                                   <div className="text-[13px] text-tv-text-2">{p.label}</div>
                                   {assigned.length > 0 ? (
-                                    <ul>
+                                    <ul className="min-w-0">
                                       {assigned.map((a) => (
                                         <li
                                           key={a.id}
-                                          className="flex items-center gap-1"
+                                          className="flex min-w-0 items-center gap-1"
                                         >
                                           <span className="min-w-0 flex-1 truncate text-[15px] font-semibold">
                                             {a.member?.full_name}

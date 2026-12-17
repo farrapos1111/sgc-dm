@@ -56,19 +56,12 @@ type ChargeLike = {
 };
 
 /** Compara só a data civil (sem horário), como na tela de Cobranças. */
-export function isChargePastDue(
-  dueDate: string,
-  today: Date = new Date(),
-): boolean {
+export function isChargePastDue(dueDate: string, today: Date = new Date()): boolean {
   const y = Number(String(dueDate).slice(0, 4));
   const m = Number(String(dueDate).slice(5, 7));
   const d = Number(String(dueDate).slice(8, 10));
   if (!y || !m || !d) return false;
-  const todayStart = new Date(
-    today.getFullYear(),
-    today.getMonth(),
-    today.getDate(),
-  );
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const due = new Date(y, m - 1, d);
   return todayStart > due;
 }
@@ -134,10 +127,7 @@ export function classifyOpenMonthsForMember(
   for (let month = 1; month <= 12; month++) {
     if (isFutureMonth(year, month, today)) continue;
     const due = dues.find(
-      (d) =>
-        d.member_id === memberId &&
-        d.competence_year === year &&
-        d.competence_month === month,
+      (d) => d.member_id === memberId && d.competence_year === year && d.competence_month === month,
     );
     // Sem competência no banco = não cobra (não inventar mensalidade).
     if (!due) continue;
@@ -159,9 +149,7 @@ export function classifyOpenMonthsForMember(
   }
 
   const overdueCount = months.filter((m) => m.kind === "atrasado").length;
-  const currentCount = months.filter(
-    (m) => m.kind === "vencimento_hoje",
-  ).length;
+  const currentCount = months.filter((m) => m.kind === "vencimento_hoje").length;
   const total = months.reduce((s, m) => s + m.amount, 0);
   return { months, overdueCount, currentCount, total };
 }
@@ -172,9 +160,7 @@ export function firstNameFromFullName(fullName: string): string {
 }
 
 /** Digits for wa.me; BR 10/11 → prefix 55. */
-export function normalizeWhatsAppDigits(
-  phone: string | null | undefined,
-): string | null {
+export function normalizeWhatsAppDigits(phone: string | null | undefined): string | null {
   if (!phone) return null;
   let digits = phone.replace(/\D/g, "");
   if (!digits) return null;
@@ -207,9 +193,7 @@ export function buildReminderMessage(opts: {
   });
 
   const grandTotal =
-    opts.total +
-    (opts.chargesTotal ??
-      (opts.charges ?? []).reduce((s, c) => s + c.amount, 0));
+    opts.total + (opts.chargesTotal ?? (opts.charges ?? []).reduce((s, c) => s + c.amount, 0));
 
   const parts: string[] = [
     `Ola, ${first}!`,
@@ -340,12 +324,43 @@ export function buildOverdueReportMessage(opts: {
 }
 
 /** URL do WhatsApp Web/App com mensagem pronta. */
-export function buildWhatsAppUrl(
-  phone: string | null | undefined,
-  message: string,
-): string {
+export function buildWhatsAppUrl(phone: string | null | undefined, message: string): string {
   const digits = normalizeWhatsAppDigits(phone);
   const text = encodeURIComponent(message);
   if (digits) return `https://wa.me/${digits}?text=${text}`;
   return `https://wa.me/?text=${text}`;
+}
+
+/**
+ * Abre a conversa do WhatsApp já com a mensagem.
+ * PC: janela flutuante pequena no canto direito, direto no WhatsApp Web.
+ * Celular: abre o app (wa.me). O WhatsApp Web não pode ser embutido na página.
+ */
+export function openWhatsAppChat(phone: string | null | undefined, message: string) {
+  if (typeof window === "undefined") return;
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+  if (isMobile) {
+    window.open(buildWhatsAppUrl(phone, message), "_blank", "noopener");
+    return;
+  }
+  const digits = normalizeWhatsAppDigits(phone);
+  const url =
+    `https://web.whatsapp.com/send?${digits ? `phone=${digits}&` : ""}` +
+    `text=${encodeURIComponent(message)}`;
+  const w = 480;
+  const h = Math.min(760, window.screen.availHeight - 40);
+  const left = (window.screenX ?? 0) + window.outerWidth - w - 16;
+  const top = (window.screenY ?? 0) + Math.max(0, window.outerHeight - h - 16);
+  const win = window.open(
+    url,
+    "sgcdm-whatsapp",
+    `popup=yes,width=${w},height=${h},left=${Math.max(0, left)},top=${Math.max(0, top)}`,
+  );
+  if (win) {
+    win.opener = null;
+    win.focus();
+  } else {
+    // Bloqueador de pop-up: cai para nova aba.
+    window.open(url, "_blank", "noopener");
+  }
 }

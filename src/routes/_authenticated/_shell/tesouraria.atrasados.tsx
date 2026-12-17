@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { keepPreviousData, useMutation, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import {
@@ -10,6 +10,8 @@ import {
   Search,
   X,
   AlertTriangle,
+  CheckCheck,
+  Loader2,
 } from "lucide-react";
 import { PageHeader } from "@/components/PageHeader";
 import { EmptyState } from "@/components/EmptyState";
@@ -27,13 +29,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  Sheet,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import {
   Select,
   SelectContent,
@@ -47,8 +43,10 @@ import { useChapterAccess } from "@/hooks/useChapterAccess";
 import { formatBRL, formatDateBR } from "@/lib/format";
 import { chapterFoundedAt } from "@/lib/terms";
 import {
+  addChargePayment,
   getFinanceSigners,
   listMemberCharges,
+  upsertDue,
   listYearDues,
   sendDueReminderEmail,
   sendDueReminderEmails,
@@ -61,7 +59,7 @@ import {
 import {
   buildOverdueReportMessage,
   buildReminderMessage,
-  buildWhatsAppUrl,
+  openWhatsAppChat,
   classifyOpenChargesByMember,
   classifyOpenMonthsForMember,
   normalizeWhatsAppDigits,
@@ -69,10 +67,9 @@ import {
   type ReminderMemberSummary,
 } from "@/lib/dues-reminder";
 import { EMPTY_LIST } from "@/lib/utils";
+import { todayYmd } from "@/lib/timezone";
 
-export const Route = createFileRoute(
-  "/_authenticated/_shell/tesouraria/atrasados",
-)({
+export const Route = createFileRoute("/_authenticated/_shell/tesouraria/atrasados")({
   head: () => ({
     meta: [
       { title: "Atrasados — Templo Virtual" },
@@ -134,9 +131,7 @@ function BulkEmailList({
   onToggleAll: (checked: boolean) => void;
 }) {
   const withEmail = rows.filter((row) => row.member.email?.trim());
-  const allChecked =
-    withEmail.length > 0 &&
-    withEmail.every((row) => selected.has(row.member.id));
+  const allChecked = withEmail.length > 0 && withEmail.every((row) => selected.has(row.member.id));
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -164,15 +159,11 @@ function BulkEmailList({
                   className="mt-0.5"
                   checked={checked}
                   disabled={!email}
-                  onCheckedChange={(value) =>
-                    onToggle(row.member.id, value === true)
-                  }
+                  onCheckedChange={(value) => onToggle(row.member.id, value === true)}
                   aria-label={row.member.full_name}
                 />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate font-medium">
-                    {row.member.full_name}
-                  </span>
+                  <span className="block truncate font-medium">{row.member.full_name}</span>
                   <span className="block truncate text-xs text-muted-foreground">
                     {email || "Sem e-mail"} · {formatBRL(row.grandTotal)}
                   </span>
@@ -203,19 +194,98 @@ function Atrasados() {
   const [bulkRows, setBulkRows] = useState<MemberRow[]>([]);
   const [bulkSelected, setBulkSelected] = useState<Set<string>>(new Set());
 
+  const qc = useQueryClient();
+  /** Itens marcados para baixa, por membro: "due:ano-mês" | "charge:id". */
+  const [paySel, setPaySel] = useState<Record<string, string[]>>({});
+  const [payDate, setPayDate] = useState(todayYmd());
+  const [payingMemberId, setPayingMemberId] = useState<string | null>(null);
+
   const chapterId = active?.chapter_id;
-  const canView =
-    canScreen("mensalidades", "view") || can("tesouraria") || can("admin");
+  const canPay = can("tesouraria");
+  const canView = canScreen("mensalidades", "view") || can("tesouraria") || can("admin");
 
   useEffect(() => {
     setObservations({});
+    setPaySel({});
   }, [year, chapterId]);
+
+  /** Linha inteira clicável, com área de toque de 44px no celular. */
+  const payRowCls = canPay
+    ? "-mx-1.5 flex min-h-11 cursor-pointer select-none items-center gap-2.5 rounded-md px-1.5 py-1 hover:bg-muted/40 active:bg-muted/70 sm:min-h-8"
+    : "flex items-center gap-1.5";
+
+  function isPaySel(memberId: string, key: string) {
+    return paySel[memberId]?.includes(key) ?? false;
+  }
+  function togglePay(memberId: string, key: string) {
+    setPaySel((prev) => {
+      const cur = prev[memberId] ?? [];
+      return {
+        ...prev,
+        [memberId]: cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key],
+      };
+    });
+  }
+  function selectedFor(row: MemberRow) {
+    const keys = paySel[row.member.id] ?? [];
+    const months = row.summary.months.filter((m) => keys.includes(`due:${m.year}-${m.month}`));
+    const chargeLines = row.openCharges.filter((c) => keys.includes(`charge:${c.id}`));
+    const total =
+      months.reduce((s, m) => s + m.amount, 0) + chargeLines.reduce((s, c) => s + c.amount, 0);
+    return { months, chargeLines, total, count: months.length + chargeLines.length };
+  }
+
+  const settle = useMutation({
+    mutationFn: async (row: MemberRow) => {
+      const sel = selectedFor(row);
+      setPayingMemberId(row.member.id);
+      let done = 0;
+      try {
+        for (const m of sel.months) {
+          await upsertDue({
+            data: {
+              chapterId: chapterId!,
+              memberId: row.member.id,
+              year: m.year,
+              month: m.month,
+              amount: m.amount,
+              status: "pago",
+              paidAt: payDate,
+            },
+          });
+          done += 1;
+        }
+        for (const c of sel.chargeLines) {
+          await addChargePayment({
+            data: { chapterId: chapterId!, chargeId: c.id, amount: c.amount, paidAt: payDate },
+          });
+          done += 1;
+        }
+      } catch (e) {
+        throw new Error(
+          `${done > 0 ? `${done} de ${sel.count} itens baixados. ` : ""}${(e as Error).message}`,
+        );
+      }
+      return { count: sel.count, total: sel.total };
+    },
+    onSuccess: (res, row) => {
+      toast.success(
+        `Baixa de ${res.count} ${res.count === 1 ? "item" : "itens"} (${formatBRL(res.total)}) para ${row.member.full_name}`,
+      );
+      setPaySel((prev) => ({ ...prev, [row.member.id]: [] }));
+    },
+    onError: (e: Error) => toast.error(e.message),
+    onSettled: () => {
+      setPayingMemberId(null);
+      void qc.invalidateQueries({ queryKey: ["dues-year", chapterId] });
+      void qc.invalidateQueries({ queryKey: ["member-charges", chapterId] });
+      void qc.invalidateQueries({ queryKey: ["dashboard-finance", chapterId] });
+    },
+  });
   const duesEnabled = isChapterDuesEnabled(active?.chapter);
   const defaultFromSettings = getChapterDefaultDuesAmount(active?.chapter);
   const pixKey =
-    typeof active?.chapter?.settings?.pix_key === "string"
-      ? active.chapter.settings.pix_key
-      : null;
+    typeof active?.chapter?.settings?.pix_key === "string" ? active.chapter.settings.pix_key : null;
 
   const availableYears = useMemo(() => {
     const founded = chapterFoundedAt(active?.chapter);
@@ -253,17 +323,13 @@ function Atrasados() {
     queryFn: () => getFinanceSigners({ data: { chapterId: chapterId! } }),
   });
 
-  const treasurerName =
-    signers.find((s) => s.role === "Tesoureiro")?.name?.trim() || "";
+  const treasurerName = signers.find((s) => s.role === "Tesoureiro")?.name?.trim() || "";
 
   const defaultAmount = data?.defaultAmount ?? defaultFromSettings;
   const members = (data?.members ?? EMPTY_LIST) as DueMemberLite[];
   const dues = (data?.dues ?? EMPTY_LIST) as DueRow[];
 
-  const openChargesByMember = useMemo(
-    () => classifyOpenChargesByMember(charges),
-    [charges],
-  );
+  const openChargesByMember = useMemo(() => classifyOpenChargesByMember(charges), [charges]);
 
   const rows = useMemo((): MemberRow[] => {
     const byId = new Map<string, MemberRow>();
@@ -294,10 +360,7 @@ function Atrasados() {
         undefined,
         member,
       );
-      byId.set(
-        member.id,
-        pack(member, summary, openChargesByMember.get(member.id) ?? []),
-      );
+      byId.set(member.id, pack(member, summary, openChargesByMember.get(member.id) ?? []));
     }
 
     // Membros só com cobrança (fora da tabela de mensalidades do ano).
@@ -346,9 +409,7 @@ function Atrasados() {
       list = list.filter((r) => r.member.full_name.toLowerCase().includes(q));
     }
     if (onlyOverdue) {
-      list = list.filter(
-        (r) => r.summary.overdueCount > 0 || r.overdueCharges.length > 0,
-      );
+      list = list.filter((r) => r.summary.overdueCount > 0 || r.overdueCharges.length > 0);
     }
     return [...list].sort((a, b) => {
       const ao = a.summary.overdueCount + a.overdueCharges.length;
@@ -362,16 +423,10 @@ function Atrasados() {
   }, [rows, search, onlyOverdue]);
 
   const overdueMembers = useMemo(
-    () =>
-      rows.filter(
-        (r) => r.summary.overdueCount > 0 || r.overdueCharges.length > 0,
-      ).length,
+    () => rows.filter((r) => r.summary.overdueCount > 0 || r.overdueCharges.length > 0).length,
     [rows],
   );
-  const openTotal = useMemo(
-    () => rows.reduce((s, r) => s + r.grandTotal, 0),
-    [rows],
-  );
+  const openTotal = useMemo(() => rows.reduce((s, r) => s + r.grandTotal, 0), [rows]);
 
   function messageFor(row: MemberRow): string {
     return buildReminderMessage({
@@ -453,8 +508,7 @@ function Atrasados() {
       toast.message("Este membro está em dia");
       return;
     }
-    const url = buildWhatsAppUrl(row.member.phone, messageFor(row));
-    window.open(url, "_blank", "noopener,noreferrer");
+    openWhatsAppChat(row.member.phone, messageFor(row));
   }
 
   const sendEmail = useMutation({
@@ -481,11 +535,7 @@ function Atrasados() {
     }
     setBulkRows(list);
     setBulkSelected(
-      new Set(
-        list
-          .filter((row) => row.member.email?.trim())
-          .map((row) => row.member.id),
-      ),
+      new Set(list.filter((row) => row.member.email?.trim()).map((row) => row.member.id)),
     );
     setBulkOpen(true);
   }
@@ -502,11 +552,7 @@ function Atrasados() {
   function toggleBulkAll(checked: boolean) {
     setBulkSelected(
       checked
-        ? new Set(
-            bulkRows
-              .filter((row) => row.member.email?.trim())
-              .map((row) => row.member.id),
-          )
+        ? new Set(bulkRows.filter((row) => row.member.email?.trim()).map((row) => row.member.id))
         : new Set(),
     );
   }
@@ -542,9 +588,7 @@ function Atrasados() {
               : delivery.detail || "Erro ao enviar";
         return `${delivery.name} — ${status}`;
       });
-      const description = (
-        <span className="block whitespace-pre-line">{lines.join("\n")}</span>
-      );
+      const description = <span className="block whitespace-pre-line">{lines.join("\n")}</span>;
       const sent = res.deliveries.filter((d) => d.outcome === "sent").length;
       if (sent === 0) {
         toast.error("Nenhum e-mail enviado", { description, duration: 12000 });
@@ -597,10 +641,7 @@ function Atrasados() {
         <PageHeader title="Atrasados" />
         <Card className="p-6 text-sm text-muted-foreground">
           Este capítulo não cobra mensalidade. Ative a opção em{" "}
-          <span className="font-medium text-foreground">
-            Configurações → Tesouraria
-          </span>
-          .
+          <span className="font-medium text-foreground">Configurações → Tesouraria</span>.
         </Card>
       </div>
     );
@@ -617,21 +658,16 @@ function Atrasados() {
         <div className="mb-4 flex items-start gap-2 rounded-[12px] border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <span>
-            Chave PIX do capítulo não configurada. A mensagem será montada sem o
-            bloco do PIX. Configure em Gestão → Configurações → Tesouraria.
+            Chave PIX do capítulo não configurada. A mensagem será montada sem o bloco do PIX.
+            Configure em Gestão → Configurações → Tesouraria.
           </span>
         </div>
       ) : null}
 
       <div className="mb-4 flex flex-wrap items-end gap-2">
         <div>
-          <Label className="mb-1.5 block text-xs text-muted-foreground">
-            Ano
-          </Label>
-          <Select
-            value={String(year)}
-            onValueChange={(v) => setYear(Number(v))}
-          >
+          <Label className="mb-1.5 block text-xs text-muted-foreground">Ano</Label>
+          <Select value={String(year)} onValueChange={(v) => setYear(Number(v))}>
             <SelectTrigger className="w-[120px]">
               <SelectValue />
             </SelectTrigger>
@@ -645,9 +681,7 @@ function Atrasados() {
           </Select>
         </div>
         <div className="min-w-[200px] flex-1">
-          <Label className="mb-1.5 block text-xs text-muted-foreground">
-            Buscar
-          </Label>
+          <Label className="mb-1.5 block text-xs text-muted-foreground">Buscar</Label>
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -746,37 +780,23 @@ function Atrasados() {
       ) : (
         <ul className="space-y-2">
           {displayed.map((row) => {
-            const {
-              member,
-              summary,
-              openCharges,
-              overdueCharges,
-              chargesTotal,
-              grandTotal,
-            } = row;
-            const openOnlyCharges = openCharges.filter(
-              (c) => c.kind === "em_aberto",
-            );
+            const { member, summary, openCharges, overdueCharges, chargesTotal, grandTotal } = row;
+            const openOnlyCharges = openCharges.filter((c) => c.kind === "em_aberto");
             const hasOpen = summary.months.length > 0 || openCharges.length > 0;
             const hasPhone = Boolean(normalizeWhatsAppDigits(member.phone));
             const hasEmail = Boolean(member.email?.trim());
-            const highlighted =
-              summary.overdueCount > 0 || overdueCharges.length > 0;
+            const highlighted = summary.overdueCount > 0 || overdueCharges.length > 0;
             const overdueItems = summary.overdueCount + overdueCharges.length;
 
             return (
               <li key={member.id}>
                 <Card
-                  className={`p-3 ${
-                    highlighted ? "border-rose-200 dark:border-rose-900/60" : ""
-                  }`}
+                  className={`p-3 ${highlighted ? "border-rose-200 dark:border-rose-900/60" : ""}`}
                 >
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate font-medium">
-                          {member.full_name}
-                        </span>
+                        <span className="truncate font-medium">{member.full_name}</span>
                         {highlighted ? (
                           <Badge className="bg-rose-100 text-rose-800 hover:bg-rose-100 dark:bg-rose-950/50 dark:text-rose-200">
                             {overdueItems} atrasad
@@ -798,17 +818,23 @@ function Atrasados() {
                         <ul className="mt-2 space-y-0.5 text-sm text-muted-foreground">
                           {summary.months.map((m) => (
                             <li key={`${m.year}-${m.month}`}>
-                              <span className="mr-1">
-                                {m.kind === "atrasado" ? "🔴" : "🟡"}
-                              </span>
-                              {m.label} — {formatBRL(m.amount)}{" "}
-                              <span className="text-xs">
-                                (
-                                {m.kind === "atrasado"
-                                  ? "atrasado"
-                                  : "vencimento hoje"}
-                                )
-                              </span>
+                              <label className={payRowCls}>
+                                {canPay ? (
+                                  <Checkbox
+                                    className="h-5 w-5 shrink-0"
+                                    aria-label={`Selecionar ${m.label} para baixa`}
+                                    checked={isPaySel(member.id, `due:${m.year}-${m.month}`)}
+                                    onCheckedChange={() =>
+                                      togglePay(member.id, `due:${m.year}-${m.month}`)
+                                    }
+                                  />
+                                ) : null}
+                                <span className="mr-1">{m.kind === "atrasado" ? "🔴" : "🟡"}</span>
+                                {m.label} — {formatBRL(m.amount)}{" "}
+                                <span className="text-xs">
+                                  ({m.kind === "atrasado" ? "atrasado" : "vencimento hoje"})
+                                </span>
+                              </label>
                             </li>
                           ))}
                         </ul>
@@ -819,24 +845,33 @@ function Atrasados() {
                           <div className="text-xs font-medium uppercase tracking-wide text-rose-700 dark:text-rose-300">
                             Cobranças em atraso
                           </div>
-                          <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
+                          <ul className="mt-1 space-y-0.5 text-sm text-muted-foreground">
                             {overdueCharges.map((c) => (
-                              <li
-                                key={c.id}
-                                className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5"
-                              >
-                                <span className="min-w-0">
-                                  <span className="mr-1">🔴</span>
-                                  <span className="text-foreground">
-                                    {c.description}
+                              <li key={c.id}>
+                                <label className={`${payRowCls} justify-between`}>
+                                  <span className="flex min-w-0 items-center gap-2.5">
+                                    {canPay ? (
+                                      <Checkbox
+                                        className="h-5 w-5 shrink-0"
+                                        aria-label={`Selecionar ${c.description} para baixa`}
+                                        checked={isPaySel(member.id, `charge:${c.id}`)}
+                                        onCheckedChange={() =>
+                                          togglePay(member.id, `charge:${c.id}`)
+                                        }
+                                      />
+                                    ) : null}
+                                    <span className="mr-1 leading-5">🔴</span>
+                                    <span className="min-w-0 leading-5">
+                                      <span className="text-foreground">{c.description}</span>
+                                      <span className="block text-xs sm:ml-1 sm:inline">
+                                        venc. {formatDateBR(c.dueDate)}
+                                      </span>
+                                    </span>
                                   </span>
-                                  <span className="ml-1 text-xs">
-                                    (venc. {formatDateBR(c.dueDate)})
+                                  <span className="shrink-0 whitespace-nowrap leading-5 font-medium text-foreground">
+                                    {formatBRL(c.amount)}
                                   </span>
-                                </span>
-                                <span className="shrink-0 font-medium text-foreground">
-                                  {formatBRL(c.amount)}
-                                </span>
+                                </label>
                               </li>
                             ))}
                           </ul>
@@ -848,24 +883,33 @@ function Atrasados() {
                           <div className="text-xs font-medium uppercase tracking-wide text-amber-700 dark:text-amber-300">
                             Cobranças em aberto
                           </div>
-                          <ul className="mt-1 space-y-1 text-sm text-muted-foreground">
+                          <ul className="mt-1 space-y-0.5 text-sm text-muted-foreground">
                             {openOnlyCharges.map((c) => (
-                              <li
-                                key={c.id}
-                                className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5"
-                              >
-                                <span className="min-w-0">
-                                  <span className="mr-1">🟡</span>
-                                  <span className="text-foreground">
-                                    {c.description}
+                              <li key={c.id}>
+                                <label className={`${payRowCls} justify-between`}>
+                                  <span className="flex min-w-0 items-center gap-2.5">
+                                    {canPay ? (
+                                      <Checkbox
+                                        className="h-5 w-5 shrink-0"
+                                        aria-label={`Selecionar ${c.description} para baixa`}
+                                        checked={isPaySel(member.id, `charge:${c.id}`)}
+                                        onCheckedChange={() =>
+                                          togglePay(member.id, `charge:${c.id}`)
+                                        }
+                                      />
+                                    ) : null}
+                                    <span className="mr-1 leading-5">🟡</span>
+                                    <span className="min-w-0 leading-5">
+                                      <span className="text-foreground">{c.description}</span>
+                                      <span className="block text-xs sm:ml-1 sm:inline">
+                                        venc. {formatDateBR(c.dueDate)}
+                                      </span>
+                                    </span>
                                   </span>
-                                  <span className="ml-1 text-xs">
-                                    (venc. {formatDateBR(c.dueDate)})
+                                  <span className="shrink-0 whitespace-nowrap leading-5 font-medium text-foreground">
+                                    {formatBRL(c.amount)}
                                   </span>
-                                </span>
-                                <span className="shrink-0 font-medium text-foreground">
-                                  {formatBRL(c.amount)}
-                                </span>
+                                </label>
                               </li>
                             ))}
                           </ul>
@@ -888,11 +932,57 @@ function Atrasados() {
                             💲 Total = {formatBRL(grandTotal)}
                           </div>
                         </div>
-                      ) : (
+                      ) : null}
+
+                      {hasOpen && canPay && (paySel[member.id]?.length ?? 0) > 0 ? (
+                        <div className="mt-3 flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-2.5 sm:flex-row sm:flex-wrap sm:items-end">
+                          <div>
+                            <Label
+                              htmlFor={`paydate-${member.id}`}
+                              className="mb-1 block text-xs text-muted-foreground"
+                            >
+                              Data do pagamento
+                            </Label>
+                            <Input
+                              id={`paydate-${member.id}`}
+                              type="date"
+                              value={payDate}
+                              onChange={(e) => setPayDate(e.target.value)}
+                              className="h-9 w-full sm:w-40"
+                            />
+                          </div>
+                          <Button
+                            size="sm"
+                            className="h-9 w-full sm:w-auto"
+                            disabled={settle.isPending || !payDate}
+                            onClick={() => settle.mutate(row)}
+                          >
+                            {payingMemberId === member.id ? (
+                              <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                            ) : (
+                              <CheckCheck className="mr-1.5 h-4 w-4" />
+                            )}
+                            Dar baixa em {selectedFor(row).count}{" "}
+                            {selectedFor(row).count === 1 ? "item" : "itens"} ·{" "}
+                            {formatBRL(selectedFor(row).total)}
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-9 w-full sm:w-auto"
+                            disabled={settle.isPending}
+                            onClick={() => setPaySel((prev) => ({ ...prev, [member.id]: [] }))}
+                          >
+                            Limpar
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {!hasOpen ? (
                         <p className="mt-1 text-sm text-muted-foreground">
                           Sem mensalidades ou cobranças em aberto neste ano.
                         </p>
-                      )}
+                      ) : null}
 
                       {hasOpen ? (
                         <div className="mt-3">
@@ -943,9 +1033,7 @@ function Atrasados() {
                         <MessageCircle className="mr-1.5 h-4 w-4" />
                         WhatsApp
                         {!hasPhone && hasOpen ? (
-                          <span className="ml-1 text-xs opacity-70">
-                            s/ nº
-                          </span>
+                          <span className="ml-1 text-xs opacity-70">s/ nº</span>
                         ) : null}
                       </Button>
                       <Button
@@ -955,9 +1043,7 @@ function Atrasados() {
                         disabled={!hasOpen || !hasEmail || sendEmail.isPending}
                         onClick={() => sendEmail.mutate(row)}
                         title={
-                          hasEmail
-                            ? `Enviar para ${member.email}`
-                            : "Membro sem e-mail no cadastro"
+                          hasEmail ? `Enviar para ${member.email}` : "Membro sem e-mail no cadastro"
                         }
                       >
                         <Mail className="mr-1.5 h-4 w-4" />
@@ -978,8 +1064,8 @@ function Atrasados() {
             <DialogTitle>Relatório de atrasados</DialogTitle>
           </DialogHeader>
           <p className="text-xs text-muted-foreground">
-            Inclui mensalidades e cobranças em atraso/em aberto da lista
-            filtrada, com a linha de observação de cada membro.
+            Inclui mensalidades e cobranças em atraso/em aberto da lista filtrada, com a linha de
+            observação de cada membro.
           </p>
           <Textarea
             value={reportText}
@@ -996,11 +1082,7 @@ function Atrasados() {
             >
               Fechar
             </Button>
-            <Button
-              type="button"
-              className="w-full sm:w-auto"
-              onClick={() => void copyReport()}
-            >
+            <Button type="button" className="w-full sm:w-auto" onClick={() => void copyReport()}>
               <Copy className="mr-1.5 h-4 w-4" />
               Copiar relatório
             </Button>
@@ -1061,9 +1143,7 @@ function Atrasados() {
                 onClick={() => sendBulkEmail.mutate()}
               >
                 <Mail className="mr-1.5 h-4 w-4" />
-                {sendBulkEmail.isPending
-                  ? "Enviando…"
-                  : `Enviar ${bulkCount}`}
+                {sendBulkEmail.isPending ? "Enviando…" : `Enviar ${bulkCount}`}
               </Button>
             </DialogFooter>
           </DialogContent>

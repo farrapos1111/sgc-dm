@@ -102,7 +102,7 @@ import {
   type DueMemberLite,
 } from "@/lib/dues-rules";
 import { EMPTY_LIST } from "@/lib/utils";
-import { buildReminderMessage, buildWhatsAppUrl } from "@/lib/dues-reminder";
+import { buildReminderMessage, openWhatsAppChat } from "@/lib/dues-reminder";
 
 export const Route = createFileRoute(
   "/_authenticated/_shell/tesouraria/mensalidades",
@@ -1762,7 +1762,7 @@ function MobileDuesList({
               months: lines,
               total: lines.reduce((acc, l) => acc + l.amount, 0),
             });
-            window.open(buildWhatsAppUrl(m.phone, msg), "_blank", "noopener");
+            openWhatsAppChat(m.phone, msg);
           }
 
           return (

@@ -85,12 +85,13 @@ export const submitPublicPaymentReport = createServerFn({ method: "POST" })
           .min(1)
           .max(60),
         note: z.string().trim().max(500).optional(),
-        receipt: z
-          .object({
+        receipt: z.object(
+          {
             mime: z.string().max(60),
             base64: z.string().max(Math.ceil((MAX_RECEIPT_BYTES * 4) / 3) + 8),
-          })
-          .optional(),
+          },
+          { required_error: "Anexe o comprovante do pagamento." },
+        ),
       })
       .parse(raw),
   )
@@ -102,15 +103,11 @@ export const submitPublicPaymentReport = createServerFn({ method: "POST" })
       throw new Error("Muitas tentativas. Aguarde 15 minutos e tente de novo.");
     }
 
-    let receiptBytes: Buffer | null = null;
-    let ext = "";
-    if (data.receipt) {
-      ext = RECEIPT_MIME[data.receipt.mime] ?? "";
-      if (!ext) throw new Error("Comprovante deve ser imagem ou PDF.");
-      receiptBytes = Buffer.from(data.receipt.base64, "base64");
-      if (receiptBytes.length === 0 || receiptBytes.length > MAX_RECEIPT_BYTES) {
-        throw new Error("Comprovante deve ter até 3 MB.");
-      }
+    const ext = RECEIPT_MIME[data.receipt.mime] ?? "";
+    if (!ext) throw new Error("Comprovante deve ser imagem ou PDF.");
+    const receiptBytes = Buffer.from(data.receipt.base64, "base64");
+    if (receiptBytes.length === 0 || receiptBytes.length > MAX_RECEIPT_BYTES) {
+      throw new Error("Comprovante deve ter até 3 MB.");
     }
 
     const supabase = getPublicSupabase();
@@ -128,20 +125,26 @@ export const submitPublicPaymentReport = createServerFn({ method: "POST" })
     if (error) rpcError(error);
     const { id, chapter_id } = res as unknown as { id: string; chapter_id: string };
 
-    if (receiptBytes && data.receipt) {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const path = `${chapter_id}/${id}.${ext}`;
-      const up = await supabaseAdmin.storage
-        .from(PAYMENT_RECEIPTS_BUCKET)
-        .upload(path, receiptBytes, { contentType: data.receipt.mime, upsert: false });
-      if (up.error) {
-        console.error("[payment-reports] upload:", up.error.message);
-      } else {
-        await supabaseAdmin
+    // Comprovante é obrigatório: sem upload, o envio é desfeito.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const path = `${chapter_id}/${id}.${ext}`;
+    const up = await supabaseAdmin.storage
+      .from(PAYMENT_RECEIPTS_BUCKET)
+      .upload(path, receiptBytes, { contentType: data.receipt.mime, upsert: false });
+    const linked = up.error
+      ? up
+      : await supabaseAdmin
           .from("member_payment_reports" as never)
           .update({ receipt_path: path } as never)
           .eq("id", id);
-      }
+    if (up.error || linked.error) {
+      console.error("[payment-reports] comprovante:", (up.error ?? linked.error)?.message);
+      await supabaseAdmin
+        .from("member_payment_reports" as never)
+        .delete()
+        .eq("id", id);
+      if (!up.error) await supabaseAdmin.storage.from(PAYMENT_RECEIPTS_BUCKET).remove([path]);
+      throw new Error("Não foi possível enviar o comprovante. Tente de novo.");
     }
     return { ok: true, id };
   });

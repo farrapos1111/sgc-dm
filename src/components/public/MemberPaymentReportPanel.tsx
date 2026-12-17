@@ -127,7 +127,8 @@ export function MemberPaymentReportPanel({
 
   const submit = useMutation({
     mutationFn: async () => {
-      const receipt = file ? { mime: file.type, base64: await fileToBase64(file) } : undefined;
+      if (!file) throw new Error("Anexe o comprovante do pagamento.");
+      const receipt = { mime: file.type, base64: await fileToBase64(file) };
       return submitPublicPaymentReport({
         data: {
           token,
@@ -164,14 +165,14 @@ export function MemberPaymentReportPanel({
     setFile(f);
   }
 
-  const canSubmit = chosen.length > 0 && amount > 0 && !submit.isPending;
+  const canSubmit = chosen.length > 0 && amount > 0 && Boolean(file) && !submit.isPending;
 
   return (
     <Card className="p-5">
       <h3 className="text-sm font-semibold">Informar pagamento</h3>
       <p className="mb-3 text-xs text-muted-foreground">
-        Marque o que você pagou, informe o valor e anexe o comprovante. A tesouraria confere e dá a
-        baixa.
+        Marque o que você pagou, informe o valor e anexe o comprovante (obrigatório). A tesouraria
+        confere e dá a baixa.
       </p>
 
       {reports.length > 0 ? (
@@ -224,8 +225,12 @@ export function MemberPaymentReportPanel({
               const key = `${it.type}:${it.id}`;
               return (
                 <li key={key}>
-                  <label className="flex cursor-pointer items-center gap-3 px-3 py-2.5 text-sm">
-                    <Checkbox checked={selected.has(key)} onCheckedChange={() => toggle(key)} />
+                  <label className="flex min-h-12 cursor-pointer select-none items-center gap-3 px-3 py-2.5 text-sm active:bg-muted/70">
+                    <Checkbox
+                      className="h-5 w-5 shrink-0"
+                      checked={selected.has(key)}
+                      onCheckedChange={() => toggle(key)}
+                    />
                     <span className="min-w-0 flex-1 truncate">{it.label}</span>
                     <span className="tabular-nums text-muted-foreground">
                       {formatBRL(it.amount)}
@@ -236,7 +241,7 @@ export function MemberPaymentReportPanel({
             })}
           </ul>
 
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className="grid gap-3">
             <div>
               <Label htmlFor="pay-amount">Valor pago (R$)</Label>
               <Input
@@ -258,7 +263,7 @@ export function MemberPaymentReportPanel({
               ) : null}
             </div>
             <div>
-              <Label>Comprovante (opcional)</Label>
+              <Label>Comprovante</Label>
               <input
                 ref={fileRef}
                 type="file"
@@ -289,7 +294,8 @@ export function MemberPaymentReportPanel({
                   className="w-full"
                   onClick={() => fileRef.current?.click()}
                 >
-                  <Paperclip className="mr-2 h-4 w-4" /> Anexar imagem ou PDF
+                  <Paperclip className="mr-2 h-4 w-4 shrink-0" />
+                  <span className="truncate">Anexar imagem ou PDF</span>
                 </Button>
               )}
             </div>
